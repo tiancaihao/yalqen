@@ -6,12 +6,18 @@ on:
       tag:
         required: true
         type: string
+      units_only:
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       tag:
         description: Existing release tag to rebuild, e.g. v0.2.0
         required: true
         type: string
+      units_only:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -30,7 +36,7 @@ jobs:
 
   linux:
     needs: config
-    if: needs.config.outputs.linux == 'true'
+    if: needs.config.outputs.linux == 'true' && !inputs.units_only
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -120,3 +126,21 @@ jobs:
             apps/browser/build/release/*.AppImage
             apps/browser/build/release/latest-linux.yml
             apps/browser/build/release/*-linux.intoto.jsonl
+
+  all-unit-tests:
+    if: inputs.units_only
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: apps/browser
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag }}
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/browser/package-lock.json
+      - run: npm ci
+      - run: npm run check
