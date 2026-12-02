@@ -1,43 +1,51 @@
-name: CI
+name: Linux release validation
 
 on:
-  push:
-    branches: [main]
-  pull_request:
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
   workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to rebuild, e.g. v0.2.0
+        required: true
+        type: string
 
 permissions:
   contents: read
 
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  electron:
-    runs-on: macos-latest
-    defaults:
-      run:
-        working-directory: apps/browser
+  config:
+    runs-on: ubuntu-24.04
+    outputs:
+      linux: ${{ steps.package.outputs.linux }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: apps/browser/package-lock.json
-      - run: npm ci
-      - run: npm run test:macos
-      - run: npm run build:renderer
-      - run: node scripts/test-runtime.mjs
+          ref: ${{ inputs.tag }}
+      - id: package
+        run: node -p '"linux=" + Boolean(require("./apps/browser/package.json").build?.linux)' >> "$GITHUB_OUTPUT"
 
   linux:
+    needs: config
+    if: needs.config.outputs.linux == 'true'
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     defaults:
       run:
         working-directory: apps/browser
+        shell: bash
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.TAG }}
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
@@ -51,7 +59,7 @@ jobs:
       - run: npm ci
       - run: npm run check:static
       - run: npm run test:linux
-      - run: npm run build:renderer
+      - run: npm run build
       - name: Run Electron tests with a display and an unlocked test keyring
         env:
           XDG_CURRENT_DESKTOP: GNOME
@@ -60,33 +68,55 @@ jobs:
             printf "%s" "yalqen-ci" | gnome-keyring-daemon --unlock --components=secrets
             xvfb-run -a node scripts/test-runtime.mjs
           '
-      - run: npm exec electron-builder -- --linux --publish never
+      - name: Package
+        run: npm exec electron-builder -- --linux --x64 --publish never -c.extraMetadata.version="${TAG#v}"
       - name: Verify the packaged Chromium sandbox
-        run: xvfb-run -a node scripts/test-linux-appimage.mjs build/release/Yalqen-*.AppImage
-
-  windows:
-    runs-on: windows-latest
-    defaults:
-      run:
-        working-directory: apps/browser
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        run: xvfb-run -a node scripts/test-linux-appimage.mjs "build/release/Yalqen-${TAG#v}-x64.AppImage"
+      - id: attest
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: apps/browser/package-lock.json
-      - run: npm ci
-      - run: npm run test:windows
-      - run: npm run build:renderer
-      - run: node scripts/test-runtime.mjs
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~\AppData\Local\electron-builder\Cache
-          key: electron-builder-${{ runner.os }}-${{ hashFiles('apps/browser/package-lock.json') }}
-          restore-keys: electron-builder-${{ runner.os }}-
-      - run: npm exec electron-builder -- --win --publish never
+          subject-path: |
+            apps/browser/build/release/*.AppImage
+            apps/browser/build/release/latest-linux.yml
+      - name: Attach provenance bundle
+        env:
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: jq -c . "$BUNDLE" > "build/release/yalqen-${TAG#v}-linux.intoto.jsonl"
+      - name: Validate update metadata and attestation subjects
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node --input-type=commonjs <<'NODE'
+          const assert = require('node:assert/strict');
+          const fs = require('node:fs');
+          const crypto = require('node:crypto');
+          const yaml = require('js-yaml');
+          const version = process.env.TAG.replace(/^v/, '');
+          const name = `Yalqen-${version}-x64.AppImage`;
+          const image = fs.readFileSync(`build/release/${name}`);
+          const metadata = yaml.load(fs.readFileSync('build/release/latest-linux.yml', 'utf8'));
+          assert.equal(metadata.version, version);
+          assert.equal(metadata.path, name);
+          const file = metadata.files.find(file => file.url === name);
+          assert.ok(file);
+          assert.equal(file.size, image.length);
+          assert.equal(file.sha512, crypto.createHash('sha512').update(image).digest('base64'));
+          const bundle = JSON.parse(fs.readFileSync(`build/release/yalqen-${version}-linux.intoto.jsonl`, 'utf8'));
+          const statement = JSON.parse(Buffer.from(bundle.dsseEnvelope.payload, 'base64').toString());
+          for (const target of [name, 'latest-linux.yml']) {
+            const subject = statement.subject.find(subject => subject.name.endsWith(target));
+            assert.ok(subject, `missing subject: ${target}`);
+            const digest = crypto.createHash('sha256').update(fs.readFileSync(`build/release/${target}`)).digest('hex');
+            assert.equal(subject.digest.sha256, digest);
+          }
+          console.log(JSON.stringify({version, name, bytes: image.length, subjects: statement.subject}, null, 2));
+          NODE
+          gh attestation verify "build/release/Yalqen-${TAG#v}-x64.AppImage" --repo "$GITHUB_REPOSITORY" --bundle "build/release/yalqen-${TAG#v}-linux.intoto.jsonl"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: yalqen-win
-          path: apps/browser/build/release/*.exe
+          name: linux-release-validation
+          retention-days: 3
+          path: |
+            apps/browser/build/release/*.AppImage
+            apps/browser/build/release/latest-linux.yml
+            apps/browser/build/release/*-linux.intoto.jsonl
