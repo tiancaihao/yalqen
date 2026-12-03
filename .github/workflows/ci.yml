@@ -36,6 +36,14 @@ jobs:
             gh release download "$tag" --repo YSamed/yalqen --pattern '*x64.AppImage' --pattern 'latest-linux.yml' --pattern '*linux.intoto.jsonl' --dir "images/$tag"
             gh attestation verify "images/$tag/Yalqen-${tag#v}-x64.AppImage" --repo YSamed/yalqen --bundle "images/$tag/yalqen-${tag#v}-linux.intoto.jsonl"
           done
+      - name: Build the update candidate
+        working-directory: apps/browser
+        run: |
+          npm ci
+          npm run check:static
+          npm run test:linux
+          npm run build
+          npm exec electron-builder -- --linux --x64 --publish never -c.extraMetadata.version=0.5.12 -c.linux.artifactName=Yalqen-0.5.12-x64.AppImage
       - name: Verify real automatic update
         env:
           XDG_CURRENT_DESKTOP: GNOME
@@ -44,7 +52,7 @@ jobs:
           unset CHROME_BIN CHROME_DESKTOP
           dbus-run-session -- bash -e -c '
             printf "%s" "yalqen-ci" | gnome-keyring-daemon --unlock --components=secrets
-            xvfb-run -a node apps/browser/scripts/test-linux-update.mjs images/v0.5.12/Yalqen-0.5.12-x64.AppImage images/v0.5.13/Yalqen-0.5.13-x64.AppImage results
+            xvfb-run -a node apps/browser/scripts/test-linux-update.mjs apps/browser/build/release/Yalqen-0.5.12-x64.AppImage images/v0.5.13/Yalqen-0.5.13-x64.AppImage results
           '
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
