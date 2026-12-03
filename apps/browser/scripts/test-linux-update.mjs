@@ -27,6 +27,7 @@ const root = await fs.mkdtemp(path.join(os.tmpdir(), 'yalqen-update-'));
 await fs.mkdir(output, { recursive: true });
 const report = {
   platform: process.platform,
+  runtime: process.env.YALQEN_UPDATE_EXTRACT === '0' ? 'fuse' : 'extract-and-run',
   older: path.basename(older),
   newer: path.basename(newer),
   expectedDigest,
@@ -111,7 +112,7 @@ async function launch(image, home, log) {
     detached: true,
     env: {
       ...process.env,
-      APPIMAGE_EXTRACT_AND_RUN: '1',
+      APPIMAGE_EXTRACT_AND_RUN: process.env.YALQEN_UPDATE_EXTRACT === '0' ? undefined : '1',
       XDG_CONFIG_HOME: `${home}/config`,
       XDG_CACHE_HOME: `${home}/cache`,
       ELECTRON_RUN_AS_NODE: undefined,
@@ -241,9 +242,20 @@ try {
         }
       });
       result.installedDigest = await digest(destination);
-      result.restartedRenderers = await until('updated release automatically relaunches with its sandbox', () =>
-        sandbox(home, oldPids),
-      );
+      try {
+        result.restartedRenderers = await until(
+          'updated release automatically relaunches with its sandbox',
+          () => sandbox(home, oldPids),
+          20_000,
+        );
+      } catch (error) {
+        result.relaunchError = error.message;
+        result.remainingProcesses = (await processes(home)).map(({ pid, parent, command }) => ({
+          pid,
+          parent,
+          command,
+        }));
+      }
       await stop(home);
       client = await launch(destination, home, log);
       const after = await client.evaluate('window.yalqenSettings.get()');
@@ -253,6 +265,7 @@ try {
       result.settingsPreserved = true;
       result.afterRenderers = await until('installed release sandbox', () => sandbox(home));
       result.destination = destination;
+      assert.equal(result.relaunchError, undefined, JSON.stringify(result.remainingProcesses));
       result.status = 'passed';
       console.log(
         `PASS ${scenario.name}: ${before.version} -> ${after.version}; installed digest, settings and sandbox verified`,
