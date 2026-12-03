@@ -130,9 +130,6 @@ async function rejectsUnsandboxed(image, home) {
       ...process.env,
       APPIMAGE_EXTRACT_AND_RUN: process.env.YALQEN_UPDATE_EXTRACT === '0' ? undefined : '1',
       XDG_CONFIG_HOME: `${home}/config`,
-      BASH_ENV: path.join(home, 'trace.sh'),
-      YALQEN_UPDATE_TRACE: path.join(home, 'trace.log'),
-      YALQEN_UPDATE_CLEAN_APPDIR: process.env.YALQEN_UPDATE_CLEAN_APPDIR,
       XDG_CACHE_HOME: `${home}/cache`,
       ELECTRON_RUN_AS_NODE: undefined,
     },
@@ -173,9 +170,6 @@ async function launch(image, home, log) {
       ...process.env,
       APPIMAGE_EXTRACT_AND_RUN: process.env.YALQEN_UPDATE_EXTRACT === '0' ? undefined : '1',
       XDG_CONFIG_HOME: `${home}/config`,
-      BASH_ENV: path.join(home, 'trace.sh'),
-      YALQEN_UPDATE_TRACE: path.join(home, 'trace.log'),
-      YALQEN_UPDATE_CLEAN_APPDIR: process.env.YALQEN_UPDATE_CLEAN_APPDIR,
       XDG_CACHE_HOME: `${home}/cache`,
       ELECTRON_RUN_AS_NODE: undefined,
     },
@@ -265,9 +259,6 @@ try {
     await fs.rename(initial, image);
     const result = { name: scenario.name, image, states: [] };
     report.scenarios.push(result);
-    await fs.mkdir(home, { recursive: true });
-    const hook = path.join(home, 'trace.sh');
-    await fs.writeFile(hook, "exec 2>>\"$YALQEN_UPDATE_TRACE\"\nprintf '[DEBUG-linux-update] pid=%s APPDIR=%s SILENT=%s CHROME_BIN=%s CHROME_DESKTOP=%s\\n' \"$$\" \"$APPDIR\" \"$APPIMAGE_SILENT_INSTALL\" \"$CHROME_BIN\" \"$CHROME_DESKTOP\" >&2\nif [ \"$APPIMAGE_SILENT_INSTALL\" = true ]; then\n  if [ \"$YALQEN_UPDATE_CLEAN_APPDIR\" = 1 ]; then unset CHROME_BIN; else unset CHROME_DESKTOP; fi\nfi\n");
     const log = [];
     let client;
     try {
@@ -353,7 +344,6 @@ try {
     } finally {
       client?.close();
       await fs.writeFile(path.join(output, `${scenario.name}.log`), log.join(''));
-      await fs.copyFile(path.join(home, 'trace.log'), path.join(output, `${scenario.name}-trace.log`)).catch(() => {});
       await fs.writeFile(path.join(output, 'results.json'), `${JSON.stringify(report, null, 2)}\n`);
       await stop(home);
     }
