@@ -44,7 +44,14 @@ async function until(label, action, timeout = 60_000) {
   throw new Error(`Timed out: ${label}`);
 }
 
+const launches = new Map();
+
 async function processes(home) {
+  const roots = new Set(launches.get(home) ?? []);
+  try {
+    const lock = await fs.readlink(path.join(home, 'config/yalqen-electron-prototype/SingletonLock'));
+    roots.add(Number(lock.match(/-(\d+)$/)?.[1]));
+  } catch {}
   const entries = await fs.readdir('/proc');
   const found = await Promise.all(
     entries
@@ -67,7 +74,9 @@ async function processes(home) {
       }),
   );
   const all = found.filter(Boolean);
-  const owned = new Set(all.filter((entry) => entry.owned).map(({ pid }) => pid));
+  const owned = new Set(
+    all.filter((entry) => entry.owned || (roots.has(entry.pid) && entry.command.includes('yalqen'))).map(({ pid }) => pid),
+  );
   let count;
   do {
     count = owned.size;
@@ -119,6 +128,11 @@ async function launch(image, home, log) {
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
+  if (child.pid) {
+    const roots = launches.get(home) ?? new Set();
+    roots.add(child.pid);
+    launches.set(home, roots);
+  }
   child.stdout.on('data', (data) => log.push(data.toString()));
   child.stderr.on('data', (data) => log.push(data.toString()));
   let failure;
@@ -272,6 +286,7 @@ try {
       );
     } catch (error) {
       result.status = 'failed';
+      result.processes = (await processes(home)).map(({ pid, parent, command }) => ({ pid, parent, command }));
       result.error = error.stack;
       throw error;
     } finally {
