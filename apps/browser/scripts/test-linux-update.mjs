@@ -267,7 +267,7 @@ try {
     report.scenarios.push(result);
     await fs.mkdir(home, { recursive: true });
     const hook = path.join(home, 'trace.sh');
-    await fs.writeFile(hook, "exec 2>>\"$YALQEN_UPDATE_TRACE\"\nprintf '[DEBUG-linux-update] pid=%s parent=%s script=%s APPDIR=%s APPIMAGE=%s EXIT=%s SILENT=%s LD=%s\\n' \"$$\" \"$PPID\" \"$0\" \"$APPDIR\" \"$APPIMAGE\" \"$APPIMAGE_EXIT_AFTER_INSTALL\" \"$APPIMAGE_SILENT_INSTALL\" \"$LD_LIBRARY_PATH\" >&2\n/usr/bin/awk '/NoNewPrivs|Seccomp:/{print \"[DEBUG-linux-update] \" $0}' /proc/self/status >&2\nif [ \"$APPIMAGE_SILENT_INSTALL\" = true ] && [ \"$YALQEN_UPDATE_CLEAN_APPDIR\" = 1 ]; then unset APPDIR; fi\n");
+    await fs.writeFile(hook, "exec 2>>\"$YALQEN_UPDATE_TRACE\"\nprintf '[DEBUG-linux-update] pid=%s parent=%s script=%s APPDIR=%s SILENT=%s\\n' \"$$\" \"$PPID\" \"$0\" \"$APPDIR\" \"$APPIMAGE_SILENT_INSTALL\" >&2\nfor name in ${!CHROME_@}; do printf '[DEBUG-linux-update] selector=%s\\n' \"$name\" >&2; done\nif [ \"$APPIMAGE_SILENT_INSTALL\" = true ]; then\n  if [ \"$YALQEN_UPDATE_CLEAN_APPDIR\" = 1 ]; then\n    for name in ${!CHROME_@}; do unset \"$name\"; done\n  else\n    unset LD_LIBRARY_PATH\n  fi\nfi\n");
     const log = [];
     let client;
     try {
