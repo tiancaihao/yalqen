@@ -8,6 +8,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
 assert.equal(process.platform, 'linux', 'Run the packaged update test on Linux');
+assert.equal(process.arch, 'x64', 'The published AppImages target x64');
 assert.ok(
   process.argv[2] && process.argv[3],
   'Usage: node scripts/test-linux-update.mjs OLD.AppImage NEW.AppImage [results-directory]',
@@ -16,7 +17,9 @@ const older = path.resolve(process.argv[2]);
 const newer = path.resolve(process.argv[3]);
 const output = path.resolve(process.argv[4] ?? 'build/linux-update-results');
 const expectedVersion = path.basename(newer).match(/^Yalqen-(\d+\.\d+\.\d+)-x64\.AppImage$/)?.[1];
+const initialVersion = path.basename(older).match(/^Yalqen-(\d+\.\d+\.\d+)-x64\.AppImage$/)?.[1];
 assert.ok(expectedVersion, 'The newer image must retain its official versioned filename');
+assert.ok(initialVersion, 'The older image must retain its official versioned filename');
 const digest = async (file) =>
   createHash('sha256')
     .update(await fs.readFile(file))
@@ -75,7 +78,9 @@ async function processes(home) {
   );
   const all = found.filter(Boolean);
   const owned = new Set(
-    all.filter((entry) => entry.owned || (roots.has(entry.pid) && entry.command.includes('yalqen'))).map(({ pid }) => pid),
+    all
+      .filter((entry) => entry.owned || (roots.has(entry.pid) && entry.command.includes('yalqen')))
+      .map(({ pid }) => pid),
   );
   let count;
   do {
@@ -109,6 +114,50 @@ async function sandbox(home, previous = new Set()) {
   return renderers.map(({ pid }) => pid);
 }
 
+function killGroup(child) {
+  if (!child.pid) return;
+  try {
+    process.kill(-child.pid, 'SIGKILL');
+  } catch (error) {
+    if (error.code !== 'ESRCH') throw error;
+  }
+}
+
+async function rejectsUnsandboxed(image, home) {
+  const child = spawn(image, ['--no-sandbox'], {
+    detached: true,
+    env: {
+      ...process.env,
+      APPIMAGE_EXTRACT_AND_RUN: process.env.YALQEN_UPDATE_EXTRACT === '0' ? undefined : '1',
+      XDG_CONFIG_HOME: `${home}/config`,
+      BASH_ENV: path.join(home, 'trace.sh'),
+      YALQEN_UPDATE_TRACE: path.join(home, 'trace.log'),
+      XDG_CACHE_HOME: `${home}/cache`,
+      ELECTRON_RUN_AS_NODE: undefined,
+    },
+    stdio: ['ignore', 'ignore', 'pipe'],
+  });
+  let log = '';
+  child.stderr.on('data', (data) => (log += data));
+  try {
+    const code = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Unsandboxed launch did not exit')), 30_000);
+      child.once('error', (error) => {
+        clearTimeout(timer);
+        reject(error);
+      });
+      child.once('exit', (code) => {
+        clearTimeout(timer);
+        resolve(code);
+      });
+    });
+    assert.equal(code, 1, log);
+    assert.match(log, /Yalqen requires the Chromium sandbox/);
+  } finally {
+    killGroup(child);
+  }
+}
+
 async function launch(image, home, log) {
   const server = net.createServer();
   await new Promise((resolve, reject) => {
@@ -123,6 +172,8 @@ async function launch(image, home, log) {
       ...process.env,
       APPIMAGE_EXTRACT_AND_RUN: process.env.YALQEN_UPDATE_EXTRACT === '0' ? undefined : '1',
       XDG_CONFIG_HOME: `${home}/config`,
+      BASH_ENV: path.join(home, 'trace.sh'),
+      YALQEN_UPDATE_TRACE: path.join(home, 'trace.log'),
       XDG_CACHE_HOME: `${home}/cache`,
       ELECTRON_RUN_AS_NODE: undefined,
     },
@@ -212,13 +263,16 @@ try {
     await fs.rename(initial, image);
     const result = { name: scenario.name, image, states: [] };
     report.scenarios.push(result);
+    await fs.mkdir(home, { recursive: true });
+    const hook = path.join(home, 'trace.sh');
+    await fs.writeFile(hook, 'exec 2>>"$YALQEN_UPDATE_TRACE"\nprintf "[DEBUG-linux-update] pid=%s parent=%s script=%s\\n" "$$" "$PPID" "$0" >&2\n');
     const log = [];
     let client;
     try {
       client = await launch(image, home, log);
       const before = await client.evaluate('window.yalqenSettings.get()');
       result.beforeVersion = before.version;
-      assert.notEqual(before.version, expectedVersion);
+      assert.equal(before.version, initialVersion);
       assert.equal(before.values.autoUpdate, true, 'Keep the automatic startup check enabled');
       await client.evaluate('window.yalqenSettings.update({theme: "light", confirmQuit: false})');
       result.beforeRenderers = await until('old release sandbox', () => sandbox(home));
@@ -279,6 +333,11 @@ try {
       result.settingsPreserved = true;
       result.afterRenderers = await until('installed release sandbox', () => sandbox(home));
       result.destination = destination;
+      client.close();
+      client = null;
+      await stop(home);
+      await rejectsUnsandboxed(destination, home);
+      result.unsandboxedLaunchRejected = true;
       assert.equal(result.relaunchError, undefined, JSON.stringify(result.remainingProcesses));
       result.status = 'passed';
       console.log(
@@ -292,6 +351,7 @@ try {
     } finally {
       client?.close();
       await fs.writeFile(path.join(output, `${scenario.name}.log`), log.join(''));
+      await fs.copyFile(path.join(home, 'trace.log'), path.join(output, `${scenario.name}-trace.log`)).catch(() => {});
       await fs.writeFile(path.join(output, 'results.json'), `${JSON.stringify(report, null, 2)}\n`);
       await stop(home);
     }
